@@ -159,6 +159,45 @@ class MailProvider:
             return
         await task
 
+    async def health(self) -> dict:
+        """The standard report (admin/_health.py describes it): how many mail accounts and templates are set up,
+        and whether there is an account that can send."""
+        try:
+            row = await arc.relay.sql_one(
+                "SELECT "
+                '(SELECT count(*) FROM "mailaccount") AS accounts, '
+                '(SELECT count(*) FROM "mailaccount" WHERE enabled) AS enabled, '
+                '(SELECT count(*) FROM "mailaccount" WHERE enabled AND is_default) AS defaults, '
+                '(SELECT count(*) FROM "mailtemplate") AS templates'
+            )
+        except Exception as exc:  # noqa: BLE001 - a database that does not answer is the finding, shown on the page
+            return {
+                "ok": False,
+                "error": str(exc),
+                "summary": "Outgoing email accounts and templates.",
+                "checks": [{"label": "Mail settings", "status": "down", "detail": str(exc)}],
+            }
+        row = row or {}
+        accounts, enabled, defaults = (int(row.get(k) or 0) for k in ("accounts", "enabled", "defaults"))
+        if not accounts:
+            check = {"label": "Mail accounts", "status": "warning", "detail": "None configured: nothing can be sent"}
+        elif not enabled:
+            check = {"label": "Mail accounts", "status": "warning", "detail": "All are switched off: nothing can be sent"}
+        elif not defaults:
+            check = {"label": "Mail accounts", "status": "warning", "detail": "No enabled default account: a send must name one"}
+        else:
+            check = {"label": "Mail accounts", "status": "ok", "detail": f"{enabled} enabled, with a default"}
+        return {
+            "ok": True,
+            "summary": "Outgoing email accounts and templates.",
+            "checks": [check],
+            "metrics": [
+                {"label": "Mail accounts", "value": accounts, "hint": "Configured, enabled or not"},
+                {"label": "Enabled accounts", "value": enabled},
+                {"label": "Templates", "value": int(row.get("templates") or 0)},
+            ],
+        }
+
     async def _resolve_account(self, name: str | None) -> dict:
         filters = {"name": {"eq": name}} if name else {"is_default": {"eq": True}}
         rows = await arc.relay.list(
