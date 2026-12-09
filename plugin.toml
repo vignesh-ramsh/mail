@@ -1,5 +1,7 @@
 [plugin]
 name = "mail"
+title = "Mailer"
+description = "Outgoing email accounts, templates and delivery."
 version = "0.1.0"
 capability = "mail"
 requires = ["pgdb", "relay"]
