@@ -174,7 +174,6 @@ class MailProvider:
             return {
                 "ok": False,
                 "error": str(exc),
-                "summary": "Outgoing email accounts and templates.",
                 "checks": [{"label": "Mail settings", "status": "down", "detail": str(exc)}],
             }
         row = row or {}
@@ -189,7 +188,6 @@ class MailProvider:
             check = {"label": "Mail accounts", "status": "ok", "detail": f"{enabled} enabled, with a default"}
         return {
             "ok": True,
-            "summary": "Outgoing email accounts and templates.",
             "checks": [check],
             "metrics": [
                 {"label": "Mail accounts", "value": accounts, "hint": "Configured, enabled or not"},
