@@ -33,6 +33,7 @@ import httpx
 
 import arc
 
+from . import _accounts
 from .providers import PROVIDERS, Attachment, Message
 
 
@@ -69,15 +70,9 @@ async def deliver_email(
     html_body: str | None,
     attachments: list[dict],
 ) -> None:
-    rows = await arc.relay.list(
-        "mailaccount",
-        fields=arc.relay.all_columns("mailaccount"),
-        filters={"name": {"eq": account_name}},
-        limit=1,
-    )
-    if not rows:
+    account = await _accounts.find(account_name)  # in memory (mail._accounts), not a query per email
+    if account is None:
         raise MailDeliveryError(f"mail account '{account_name}' no longer exists")
-    account = rows[0]
     if not account["enabled"]:
         raise MailDeliveryError(f"mail account '{account_name}' is disabled")
 

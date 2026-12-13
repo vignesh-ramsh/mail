@@ -29,6 +29,7 @@ import arc
 import jinja2
 from jinja2.sandbox import SandboxedEnvironment
 
+from . import _accounts
 from ._delivery import deliver_email
 
 CAPABILITY = "mail"
@@ -197,17 +198,14 @@ class MailProvider:
         }
 
     async def _resolve_account(self, name: str | None) -> dict:
-        filters = {"name": {"eq": name}} if name else {"is_default": {"eq": True}}
-        rows = await arc.relay.list(
-            "mailaccount", fields=arc.relay.all_columns("mailaccount"), filters=filters, limit=1
-        )
-        if not rows:
+        row = await _accounts.find(name)  # in memory (mail._accounts), not a query per email
+        if row is None:
             raise AccountNotFoundError(
                 f"no mail account named '{name}'"
                 if name
                 else "no default mail account is configured"
             )
-        return rows[0]
+        return row
 
     async def _render(
         self, template_name: str, context: dict[str, Any]
@@ -244,6 +242,15 @@ def register(kernel: Any) -> None:
     # queue to consume (nothing pre-declares one), so queued emails sit in
     # Redis forever with no error. No-op when lineup isn't installed.
     relay.declare_queue(MAIL_QUEUE)
+
+    # Every mail account is kept in memory (mail._accounts); a write in any process on this server tells the others.
+    arc.events.declare(
+        _accounts.CHANGED_EVENT,
+        doc="A mail account (MailAccount) was created, changed or deleted. Broadcast to every process on this "
+        "server that runs the process bridge; each reads the accounts again in the background.",
+    )
+    _accounts.accounts.reset()  # a new boot may be on another database (tests boot several): nothing carries over
+    _accounts.accounts.subscribe()
 
     kernel.export(
         CAPABILITY, MailProvider(), requires=["pgdb", "relay"], optional_requires=["lineup"]
