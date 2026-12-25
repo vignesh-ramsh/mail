@@ -19,6 +19,8 @@ from typing import Protocol
 
 import aiosmtplib
 
+from ._accounts import DEFAULT_HOST, DEFAULT_PORT
+
 
 @dataclass
 class Attachment:
@@ -86,8 +88,8 @@ class SMTPProvider:
             email_msg,
             sender=from_email,
             recipients=[*message.to, *message.cc, *message.bcc],
-            hostname=config.get("host", "localhost"),
-            port=int(config.get("port", 587)),
+            hostname=config.get("host", DEFAULT_HOST),
+            port=int(config.get("port", DEFAULT_PORT)),
             username=config.get("username"),
             password=credential,
             start_tls=config.get("starttls", True),

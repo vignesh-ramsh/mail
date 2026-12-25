@@ -51,7 +51,7 @@ from a script/migration):
 | `provider` | `"smtp"` today — see [Providers](#providers) below. |
 | `from_email` / `from_name` | the message's `From:` header. |
 | `config` | provider-specific settings (JSON). For `smtp`: `host`, `port`, `username`, `starttls` (bool, default `true`), `use_tls` (bool, default `false`). |
-| `secret_ref` | the name of a settings key holding the credential (the SMTP password) — leave empty for an unauthenticated relay. |
+| `secret_ref` | the name of a settings key holding the credential (the SMTP password). It must start with `mail_`, so that an account can never send another secret to a mail server. Leave empty for an unauthenticated relay. |
 | `is_default` | at most one account should have this `true`. |
 | `enabled` | a disabled account is refused at send time, not silently skipped. |
 
@@ -72,7 +72,7 @@ await arc.relay.save(
             "username": "apikey",
             "starttls": True,
         },
-        "secret_ref": "mail.transactional.password",
+        "secret_ref": "mail_transactional_password",
         "is_default": True,
         "enabled": True,
     },
@@ -82,7 +82,7 @@ await arc.relay.save(
 Then set the actual credential — **never put it in `config`**:
 
 ```bash
-arc settings set mail.transactional.password "the-real-smtp-password" --secret
+arc settings set mail_transactional_password "the-real-smtp-password" --secret
 ```
 
 (Secrets are set from the command line only; the admin UI does not handle them. Use the same key name as `secret_ref`, and check it with `arc settings list --secrets`.)
@@ -136,7 +136,7 @@ async def send(
     account: str | None = None,
     cc: list[str] | None = None,
     bcc: list[str] | None = None,
-    attachments: list[dict[str, str]] | None = None,
+    attachments: list[dict] | None = None,
     # exactly one of these two groups:
     subject: str | None = None,
     text_body: str | None = None,
@@ -195,31 +195,26 @@ await arc.mail.send(
     subject="Your invoice",
     text_body="Attached.",
     attachments=[
-        {
-            "filename": "invoice.pdf",
-            "source": "/var/data/invoices/inv-042.pdf",
-            "mimetype": "application/pdf",
-        },
-        {"filename": "receipt.pdf", "source": "https://files.example.com/receipts/042.pdf"},
+        {"file": invoice["pdf"]},                                       # a filer file, by its id
+        {"source": "https://files.example.com/receipts/042.pdf"},       # a public address
+        {"source": "/var/data/terms.pdf", "filename": "Terms.pdf"},     # a path in an allowed folder
     ],
 )
 ```
 
-Each attachment is `{"filename": ..., "source": ..., "mimetype": ...}`
-— `mimetype` is optional (guessed from the filename if omitted).
-`source` is either:
-- a **local filesystem path** — checked to exist right here, at
-  `send()`-call time (fails fast with `FileNotFoundError` before
-  anything is queued), then actually read later by whichever process
-  ends up delivering the message.
-- an **`http(s)://` URL** — not checked eagerly (no network call in
-  the request path); fetched later, at send time.
+Each attachment has either `file` or `source`; `filename` and `mimetype` are optional. All of them may come from a user:
 
-**Only this small reference dict crosses the queue — never the file's
-actual bytes.** The worker process resolves real content exactly once,
-right before sending. This means a **local-path attachment requires the
-worker to be able to read that same path** — same host, or a shared
-volume. If your worker runs somewhere else, use a URL instead.
+- **`file`**: the id of a file kept by the `filer` plugin. A user may attach a public file or one they uploaded themselves
+  (a Superuser: any). For a private file that somebody else uploaded, check in your own code that this user may read it, and
+  say so with `"checked": True`. A scheduled job, or code run in the terminal, may attach any.
+- **`source`, an address**: fetched with `arc.http`, so an internal one is refused, whatever its name is or redirects to.
+- **`source`, a path**: only in the folders of the `mail_attachment_folders` setting, which is empty by default:
+  `arc settings set mail_attachment_folders "/var/data"`. The worker reads it, so it must be able to.
+
+One that isn't allowed is refused by `send()` itself (`AttachmentRefused` or `arc.http.Refused`; 400 over HTTP). Each may be
+at most `mail_attachment_max_mb` large (25).
+
+**Only this small dict crosses the queue, never the bytes**: the worker reads them once, right before sending.
 
 ## 4. Actually delivering queued mail
 
@@ -257,6 +252,8 @@ arc mail send-test --to ada@example.com --cc manager@example.com --bcc audit@exa
   --attach /tmp/note.txt,https://example.com/file.pdf
 ```
 
+`--attach` takes any path you can read: whoever types it has a shell on the server anyway.
+
 Remember: if `lineup` is installed, `send-test` only queues the
 message — run `arc lineup worker --queues=mail` (in another terminal,
 or briefly in the foreground) to actually see it delivered.
@@ -282,7 +279,5 @@ by `account["provider"]` and calls it generically.
   asked for).
 - No bounce/complaint handling, no retry beyond whatever `lineup`'s
   queue already gives for free.
-- A local-path attachment assumes the worker can read that exact path
-  — see [Attachments](#attachments--by-reference-not-by-value) above.
 - Account/template management has no dedicated API or CLI — it's the
   Data Browser, on purpose (see [How it fits together](#how-it-fits-together)).

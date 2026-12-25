@@ -17,7 +17,14 @@ from typing import Any
 import arc
 from arc.inmemory import InMemoryCopy
 
+# An account may name only a secret meant for it. Without this limit whoever may edit accounts could point one at a mail
+# server of their own and name `pgdb_dsn` (or any other secret) as its password, and the secret would be sent there.
+SECRET_PREFIX = "mail_"
+
 CHANGED_EVENT = "mail.accounts.changed"
+
+DEFAULT_HOST = "localhost"
+DEFAULT_PORT = 587
 
 #: An account not in memory is looked for in the database again unless the copy was read less than this long ago.
 _MISS_REREAD_SECONDS = 1.0
@@ -25,7 +32,19 @@ _MISS_REREAD_SECONDS = 1.0
 
 async def _read_all() -> dict[str, dict[str, Any]]:
     rows = await arc.relay.list("mailaccount", fields=arc.relay.all_columns("mailaccount"), limit=None)
+    arc.guard.allow("mail", [_server(row) for row in rows if row["enabled"]])
     return {row["name"]: row for row in sorted(rows, key=lambda row: row["name"])}
+
+
+def _server(row: dict[str, Any]) -> tuple[Any, Any]:
+    """The mail server of an account, for the connection guard (arc.guard): it may well be on this machine."""
+    config = row.get("config")
+    config = config if isinstance(config, dict) else {}
+    return config.get("host", DEFAULT_HOST), config.get("port", DEFAULT_PORT)
+
+
+def usable_secret(name: str) -> bool:
+    return name.startswith(SECRET_PREFIX)
 
 
 accounts: InMemoryCopy[dict[str, dict[str, Any]]] = InMemoryCopy(

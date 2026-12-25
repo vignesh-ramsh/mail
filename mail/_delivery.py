@@ -24,40 +24,14 @@ jobs already sitting in the queue.
 
 from __future__ import annotations
 
-import asyncio
-import mimetypes
-from pathlib import Path
-from urllib.parse import urlparse
-
-import httpx
-
 import arc
 
-from . import _accounts
+from . import _accounts, _attachments
 from .providers import PROVIDERS, Attachment, Message
 
 
 class MailDeliveryError(RuntimeError):
     pass
-
-
-async def _resolve_attachment(meta: dict) -> Attachment:
-    source = meta["source"]
-    filename = meta["filename"]
-    mimetype = meta.get("mimetype") or mimetypes.guess_type(filename)[0]
-
-    if urlparse(source).scheme in ("http", "https"):
-        async with httpx.AsyncClient() as client:
-            resp = await client.get(source, timeout=30.0)
-            resp.raise_for_status()
-            content = resp.content
-    else:
-        # A worker process handles jobs off a shared queue concurrently —
-        # a synchronous read of a possibly-large local file must not block
-        # the event loop out from under everything else it's running.
-        content = await asyncio.to_thread(Path(source).read_bytes)
-
-    return Attachment(filename=filename, content=content, mimetype=mimetype)
 
 
 async def deliver_email(
@@ -84,9 +58,14 @@ async def deliver_email(
 
     credential = None
     if account.get("secret_ref"):
+        if not _accounts.usable_secret(account["secret_ref"]):  # written before the rule, or with SQL typed by hand
+            raise MailDeliveryError(
+                f"mail account '{account_name}' names the secret {account['secret_ref']!r}: it must start with "
+                f"{_accounts.SECRET_PREFIX}"
+            )
         credential = arc.settings.get(account["secret_ref"], reveal=True)
 
-    resolved_attachments = [await _resolve_attachment(meta) for meta in attachments]
+    resolved_attachments = [await _attachments.load(meta) for meta in attachments]
 
     message = Message(
         to=to,

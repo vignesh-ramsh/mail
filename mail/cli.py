@@ -101,6 +101,7 @@ def send_test(
                 subject=subject,
                 text_body=text,
                 html_body=html,
+                _from_terminal=True,
             )
         except Exception as exc:
             err_console.print(f"send failed: {exc.__class__.__name__}: {exc}")

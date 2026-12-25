@@ -29,7 +29,8 @@ import arc
 import jinja2
 from jinja2.sandbox import SandboxedEnvironment
 
-from . import _accounts
+from . import _accounts, _attachments
+from ._attachments import AttachmentRefused  # noqa: F401 - what send() raises
 from ._delivery import deliver_email
 
 CAPABILITY = "mail"
@@ -85,13 +86,14 @@ class MailProvider:
         account: str | None = None,
         cc: list[str] | None = None,
         bcc: list[str] | None = None,
-        attachments: list[dict[str, str]] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
         # Exactly one of these two groups — see the ValueError below for why.
         subject: str | None = None,
         text_body: str | None = None,
         html_body: str | None = None,
         template: str | None = None,
         context: dict[str, Any] | None = None,
+        _from_terminal: bool = False,  # `arc mail send-test` only
     ) -> None:
         """Fire-and-forget, same posture as `arc.relay.enqueue()` itself
         (durable-fire-and-forget when `lineup` is installed, volatile
@@ -109,11 +111,15 @@ class MailProvider:
         there is logged by relay, not raised here. Use an `after_commit`
         hook to send mail only once the data is durable.
 
-        `attachments`, if given: a list of `{"filename", "source",
-        "mimetype"}` dicts — `source` is a local filesystem path or an
-        `http(s)://` URL, resolved to real bytes only once, by the worker,
-        right before sending (see `mail._delivery`). Never pass raw bytes
-        here — there's nowhere for them to go but through the queue.
+        `attachments`, if given: a list of dicts, each with `file` (the id
+        of a filer file) or `source` (a public `http(s)://` URL, or a path
+        in one of the `mail_attachment_folders`), and optionally `filename`
+        and `mimetype`. The worker reads the bytes, right before sending.
+        One that may not be attached is refused here (`AttachmentRefused`,
+        `arc.http.Refused`), so all of these are safe with what a user
+        typed (see `mail._attachments`). A private file somebody else
+        uploaded needs `"checked": True`: your code has checked that this
+        user may read it.
         """
         has_direct = subject is not None or text_body is not None or html_body is not None
         if bool(template) == has_direct:
@@ -129,15 +135,7 @@ class MailProvider:
         if template:
             subject, text_body, html_body = await self._render(template, context or {})
 
-        for meta in attachments or []:
-            source = meta["source"]
-            if not source.startswith(("http://", "https://")) and not Path(source).exists():
-                raise FileNotFoundError(f"attachment source not found: {source}")
-
-        att_meta = [
-            {"filename": a["filename"], "source": a["source"], "mimetype": a.get("mimetype")}
-            for a in (attachments or [])
-        ]
+        att_meta = await _attachments.accept(attachments, from_terminal=_from_terminal)
 
         task = arc.relay.enqueue(
             deliver_email,
@@ -249,9 +247,10 @@ def register(kernel: Any) -> None:
         doc="A mail account (MailAccount) was created, changed or deleted. Broadcast to every process on this "
         "server that runs the process bridge; each reads the accounts again in the background.",
     )
+    _attachments.declare(kernel)
     _accounts.accounts.reset()  # a new boot may be on another database (tests boot several): nothing carries over
     _accounts.accounts.subscribe()
 
     kernel.export(
-        CAPABILITY, MailProvider(), requires=["pgdb", "relay"], optional_requires=["lineup"]
+        CAPABILITY, MailProvider(), requires=["pgdb", "relay"], optional_requires=["lineup", "filer"]
     )

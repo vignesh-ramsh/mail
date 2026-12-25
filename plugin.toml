@@ -5,4 +5,4 @@ description = "Outgoing email accounts, templates and delivery."
 version = "0.1.0"
 capability = "mail"
 requires = ["pgdb", "relay"]
-optional_requires = ["lineup"]
+optional_requires = ["lineup", "filer"]
