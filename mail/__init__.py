@@ -162,13 +162,14 @@ class MailProvider:
         """The standard report (admin/_health.py describes it): how many mail accounts and templates are set up,
         and whether there is an account that can send."""
         try:
-            row = await arc.relay.sql_one(
+            rows = await arc.relay.sql(
                 "SELECT "
                 '(SELECT count(*) FROM "mailaccount") AS accounts, '
                 '(SELECT count(*) FROM "mailaccount" WHERE enabled) AS enabled, '
                 '(SELECT count(*) FROM "mailaccount" WHERE enabled AND is_default) AS defaults, '
                 '(SELECT count(*) FROM "mailtemplate") AS templates'
             )
+            row = rows[0]
         except Exception as exc:  # noqa: BLE001 - a database that does not answer is the finding, shown on the page
             return {
                 "ok": False,

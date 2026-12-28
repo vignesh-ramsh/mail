@@ -9,12 +9,12 @@ from mail import MailProvider
 
 
 def _relay(monkeypatch, *, row=None, error=None):
-    async def sql_one(statement, *params):
+    async def sql(statement, *params):
         if error:
             raise error
-        return row
+        return [row]
 
-    monkeypatch.setattr(arc, "relay", SimpleNamespace(sql_one=sql_one), raising=False)
+    monkeypatch.setattr(arc, "relay", SimpleNamespace(sql=sql), raising=False)
 
 
 def _health(monkeypatch, **row):
