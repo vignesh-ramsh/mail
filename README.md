@@ -15,8 +15,8 @@ mail/
     ├── _delivery.py         # the queued worker function (deliver_email)
     ├── cli.py                # `arc mail send-test`
     └── schemas/
-        ├── MailAccount.json
-        └── MailTemplate.json
+        ├── mailaccount.json
+        └── mailtemplate.json
 ```
 
 ## How it fits together
@@ -267,7 +267,7 @@ provider is:
 1. Add a class implementing `async def send(self, message, *, from_email, from_name, config, credential) -> None`.
 2. Register it: `PROVIDERS["sendgrid"] = SendGridProvider()`.
 3. Add `"sendgrid"` to `MailAccount.provider`'s SELECT options
-   (`mail/schemas/MailAccount.json`) and run `arc pgdb plan` / `migrate`.
+   (`mail/schemas/mailaccount.json`) and run `arc pgdb plan` / `migrate`.
 
 No changes needed anywhere else — `_delivery.py` looks the provider up
 by `account["provider"]` and calls it generically.
