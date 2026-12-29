@@ -2,9 +2,11 @@
 
 from pathlib import Path
 
+import pytest
 from arc.testing import live_project
 
 
-def test_sending(tmp_path):
+@pytest.mark.parametrize("script", ["sending.py", "retries.py"])
+def test_sending(tmp_path, script):
     with live_project(tmp_path, Path(__file__).parents[2]) as project:
-        project.run(Path(__file__).parent / "live" / "sending.py")
+        project.run(Path(__file__).parent / "live" / script)

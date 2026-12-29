@@ -55,9 +55,10 @@ accounts: InMemoryCopy[dict[str, dict[str, Any]]] = InMemoryCopy(
 def _find(loaded: dict[str, dict[str, Any]], name: str | None) -> dict[str, Any] | None:
     if name:
         return loaded.get(name)
-    # the default account: the first marked is_default, by name (as before, whether it is enabled is checked at
-    # delivery)
-    return next((row for row in loaded.values() if row.get("is_default")), None)
+    # the default account: the first marked is_default, by name, and one that is switched off only when there is no
+    # other (delivery then says that it is disabled)
+    defaults = [row for row in loaded.values() if row.get("is_default")]
+    return next((row for row in defaults if row.get("enabled")), defaults[0] if defaults else None)
 
 
 async def find(name: str | None) -> dict[str, Any] | None:

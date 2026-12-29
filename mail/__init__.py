@@ -22,6 +22,7 @@ delivery backends.
 
 from __future__ import annotations
 
+from email.utils import make_msgid
 from pathlib import Path
 from typing import Any
 
@@ -31,18 +32,9 @@ from jinja2.sandbox import SandboxedEnvironment
 
 from . import _accounts, _attachments
 from ._attachments import AttachmentRefused  # noqa: F401 - what send() raises
-from ._delivery import deliver_email
+from ._delivery import MAIL_QUEUE, deliver_email
 
 CAPABILITY = "mail"
-
-# The queue every outgoing email is enqueued on. A named constant (rather
-# than the literal at the one enqueue() call) because register() below must
-# declare THIS SAME queue to relay: mail only ever reaches it through an ad
-# hoc arc.relay.enqueue(..., queue=MAIL_QUEUE), which a freshly booted
-# worker would otherwise never learn exists — see
-# BackgroundJobsMixin.declare_queue's own docstring for the failure it
-# prevents. One constant means the declaration and the enqueue can't drift.
-MAIL_QUEUE = "mail"
 
 # SandboxedEnvironment, not a plain jinja2.Environment: `row["subject"]`/
 # `row["text_body"]`/`row["html_body"]` below come straight out of the
@@ -111,6 +103,10 @@ class MailProvider:
         there is logged by relay, not raised here. Use an `after_commit`
         hook to send mail only once the data is durable.
 
+        A mail server that does not answer, or says "not now", is tried
+        again four times within about an hour and a half
+        (`mail._delivery.PAUSES`); no error is raised here for it.
+
         `attachments`, if given: a list of dicts, each with `file` (the id
         of a filer file) or `source` (a public `http(s)://` URL, or a path
         in one of the `mail_attachment_folders`), and optionally `filename`
@@ -130,6 +126,10 @@ class MailProvider:
                 + "."
             )
 
+        for name, addresses in (("to", to), ("cc", cc), ("bcc", bcc)):
+            if isinstance(addresses, str):  # it would be taken letter by letter
+                raise TypeError(f"arc.mail.send(): `{name}` must be a list of addresses: [{addresses!r}]")
+
         account_row = await self._resolve_account(account)
 
         if template:
@@ -147,6 +147,8 @@ class MailProvider:
             text_body,
             html_body,
             att_meta,
+            message_id=make_msgid(domain=account_row["from_email"].rpartition("@")[2].strip("> ") or "localhost"),
+            retry=not _from_terminal,  # somebody is testing the account: the answer, not a try an hour later
             queue=MAIL_QUEUE,
         )
         if arc.relay.in_write_transaction():
