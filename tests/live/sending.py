@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 import arc
-from arc.testing import lineup_worker, run_arc, run_checks, until
+from arc.testing import http_client, lineup_worker, run_arc, run_checks, until
 from mail import AttachmentRefused, _accounts, _attachments
 from relay.ambient import _call_context
 from relay.shapes import CallContext
@@ -137,6 +137,48 @@ async def attachments(check, web_port):
         check("arc mail send-test attaches any file", (code, parts) == (0, {"secret.txt": "secret"}), (code, output, parts))
 
 
+async def templates(check):
+    await arc.relay.save("mailtemplate", {
+        "name": "reset", "subject": "Hello {{ name }}", "text_body": "{% if note %}Note: {{ note }} {% endif %}{{ link }}{{ end | default('.') }}",
+        "html_body": "<a href='{{ link }}'>{% for x in things %}{{ x }}{% endfor %}</a>",
+    })  # fmt: skip
+    full = {"name": "Ann", "link": "https://x.example/<1>", "things": ["a", "b"]}
+
+    async def render(**context):
+        return await arc.mail._render("reset", context)
+
+    got = await render(**full)
+    check("a template with all it needs", got == ("Hello Ann", "https://x.example/<1>.", "<a href='https://x.example/&lt;1&gt;'>ab</a>"), got)
+    check("and an optional value", (await render(**full, note="n"))[1].startswith("Note: n "))
+    for name, part in (("name", "subject"), ("link", "text_body"), ("things", "html_body")):
+        got = await refusal(render(**{k: v for k, v in full.items() if k != name}))
+        check(f"without {name}: an error that names it", all(w in str(got) for w in ("'reset'", part, f"'{name}' is undefined")), repr(got))
+    before = await arc.pgdb.fetch_val("SELECT count(*) FROM _job_log")
+    got = await refusal(arc.mail.send(["to@example.com"], template="reset", context={"name": "Ann"}))
+    after = await arc.pgdb.fetch_val("SELECT count(*) FROM _job_log")
+    check("and nothing is sent", isinstance(got, ValueError) and before == after, repr(got))
+
+    await arc.pgdb.execute("UPDATE mailtemplate SET name = 'password_reset'")  # does not use the name `reset_url`
+    arc.settings.set("authn_public_url", "https://x.example")
+    await arc.relay.save("_users", {"username": "ann", "email": "ann@example.com", "password_hash": "x", "status": "Active", "has_roles": []})
+    async with http_client() as client:
+        answer = await client.post("/forgot-password", json={"email": "ann@example.com"})
+    check("a reset template with other names: not set up, no crash", answer.status_code == 501, answer.text)
+
+
+async def job_log(check):
+    """What the job log holds of an email, before and after it is sent."""
+    async def row():
+        return (await arc.pgdb.fetch("SELECT status, payload FROM _job_log WHERE task_name LIKE '%deliver_email' ORDER BY queued_at DESC LIMIT 1"))[0]
+
+    await arc.mail.send(["to@example.com"], subject="S", text_body="https://x.example/secret-link")
+    waiting = await row()
+    check("a waiting email is in the job log, or it could not be sent", "secret-link" in str(waiting["payload"]), waiting)
+    with lineup_worker():
+        sent = await until(row, lambda r: r["status"] == "success")
+    check("once sent, it is not", sent["status"] == "success" and "secret-link" not in str(sent) and sent["payload"].get("qualname") == "deliver_email", sent)
+
+
 async def account_secrets(check):
     from mail._delivery import deliver_email
 
@@ -169,6 +211,8 @@ async def main(check):
     })  # fmt: skip
     check("the guard is on", arc.guard.mode() == "block")
     await attachments(check, web.sockets[0].getsockname()[1])
+    await templates(check)
+    await job_log(check)
     await account_secrets(check)
 
 

@@ -120,5 +120,5 @@ async def deliver_email(
         # A job of its own: this one would send it to everybody again. Each such job is for fewer people, so it ends.
         arc.relay.enqueue(
             deliver_email, account_name, to, cc, bcc, subject, text_body, html_body, attachments,
-            message_id=message_id, recipients=refused_for_now, queue=MAIL_QUEUE,
+            message_id=message_id, recipients=refused_for_now, queue=MAIL_QUEUE, forget_args=True,
         )  # fmt: skip

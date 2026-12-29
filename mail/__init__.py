@@ -54,8 +54,18 @@ CAPABILITY = "mail"
 # passes the CALLER-supplied `email` straight through, so an unescaped
 # `{{ email }}` in an HTML template is a live HTML-injection path into
 # whatever the recipient's mail client renders.
-_jinja_env = SandboxedEnvironment(autoescape=False)
-_jinja_env_html = SandboxedEnvironment(autoescape=True)
+
+class _Missing(jinja2.Undefined):
+    """A name the template uses and `context` does not have. Written into the email it is an error, not an empty place: a
+    password reset email without its link is no use to anybody. `{% if name %}` and `{{ name | default("") }}` may still
+    ask for it, so a template can have optional values."""
+
+    __slots__ = ()
+    __str__ = __iter__ = __len__ = jinja2.Undefined._fail_with_undefined_error
+
+
+_jinja_env = SandboxedEnvironment(autoescape=False, undefined=_Missing)
+_jinja_env_html = SandboxedEnvironment(autoescape=True, undefined=_Missing)
 
 
 class MailError(RuntimeError):
@@ -68,6 +78,10 @@ class AccountNotFoundError(MailError, LookupError):
 
 class TemplateNotFoundError(MailError, LookupError):
     pass
+
+
+class TemplateValueError(MailError, ValueError):
+    """A template needs a value that `context` does not have."""
 
 
 class MailProvider:
@@ -150,6 +164,7 @@ class MailProvider:
             message_id=make_msgid(domain=account_row["from_email"].rpartition("@")[2].strip("> ") or "localhost"),
             retry=not _from_terminal,  # somebody is testing the account: the answer, not a try an hour later
             queue=MAIL_QUEUE,
+            forget_args=True,  # the job log is no place to keep emails: a reset link, somebody's payslip
         )
         if arc.relay.in_write_transaction():
             # Called from a hook, inside a write that has not committed:
@@ -220,14 +235,16 @@ class MailProvider:
         if not rows:
             raise TemplateNotFoundError(f"no mail template named '{template_name}'")
         row = rows[0]
-        subject = _jinja_env.from_string(row["subject"]).render(**context)
-        text_body = _jinja_env.from_string(row["text_body"]).render(**context)
-        html_body = (
-            _jinja_env_html.from_string(row["html_body"]).render(**context)
-            if row.get("html_body")
-            else None
-        )
-        return subject, text_body, html_body
+        done: dict[str, str | None] = {}
+        for part, env in (("subject", _jinja_env), ("text_body", _jinja_env), ("html_body", _jinja_env_html)):
+            try:
+                done[part] = env.from_string(row[part]).render(**context) if row[part] else None
+            except jinja2.UndefinedError as exc:
+                raise TemplateValueError(
+                    f"mail template '{template_name}', {part}: {exc.message}. Give it in `context`, or write "
+                    f'{{{{ name | default("") }}}} in the template if the email may go out without it.'
+                ) from exc
+        return done["subject"] or "", done["text_body"] or "", done["html_body"]
 
 
 def register(kernel: Any) -> None:
