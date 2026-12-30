@@ -200,6 +200,24 @@ async def account_secrets(check):
     check("and it is not sent when one does", "must start with mail_" in str(got) and len(received) == before, repr(got))
 
 
+async def dry_run(check):
+    """A GET call sends nothing; the same call with POST does."""
+
+    async def tell(subject):
+        await arc.mail.send(["to@example.com"], subject=subject, text_body="T")
+        return {}
+
+    arc.relay.whitelist(roles=["Guest"])(tell)
+    path = "/api/v1/" + next(w.name for w in arc.relay.whitelisted() if w.fn is tell)
+    async with http_client() as client:
+        status = [(await client.get(path, params={"subject": "by GET"})).status_code]
+        status.append((await client.post(path, json={"subject": "by POST"})).status_code)
+    with lineup_worker():
+        await until(lambda: asyncio.sleep(0, received), lambda got: any(m["subject"] == "by POST" for _, m in got))
+    got = status, [m["subject"] for _, m in received if m["subject"].startswith("by ")]
+    check("a GET sends no email, a POST does", got == ([200, 200], ["by POST"]), got)
+
+
 async def main(check):
     server = await asyncio.start_server(mail_server, "127.0.0.1", 0)
     web = await asyncio.start_server(web_server, "127.0.0.1", 0)
@@ -213,6 +231,7 @@ async def main(check):
     await attachments(check, web.sockets[0].getsockname()[1])
     await templates(check)
     await job_log(check)
+    await dry_run(check)
     await account_secrets(check)
 
 
